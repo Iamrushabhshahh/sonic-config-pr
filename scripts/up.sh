@@ -30,4 +30,20 @@ for n in $NODES; do
   docker exec "clab-$LAB-$n" config load "/config/$n.json" -y
 done
 
+# bgpcfgd applies BGP_NEIGHBOR/DEVICE_METADATA changes incrementally (it's how the
+# session itself comes up), but the loopback "network" advertisement is only ever
+# written by bgpd's own one-time startup render, from whatever CONFIG_DB looked like
+# the moment bgpd first started -- before our config existed. bgpcfgd never
+# re-issues it afterwards, and restarting bgpd just reloads that same stale startup
+# file from disk rather than re-rendering it. So the session comes up Established
+# but carries zero routes. Add the advertisement by hand, from the same config file
+# the lab just loaded, the same way a human operator would patch a running switch.
+for n in $NODES; do
+  c="clab-$LAB-$n"
+  asn=$(jq -r '.DEVICE_METADATA.localhost.bgp_asn' "configs/$n.json")
+  lo=$(jq -r '.LOOPBACK_INTERFACE | keys[] | select(contains("|")) | split("|")[1]' "configs/$n.json")
+  echo "Advertising $n's loopback ($lo) into BGP $asn"
+  docker exec "$c" vtysh -c "configure terminal" -c "router bgp $asn" -c "network $lo"
+done
+
 echo "Lab is up. Run scripts/check.sh"
