@@ -30,4 +30,27 @@ for n in $NODES; do
   docker exec "clab-$LAB-$n" config load "/config/$n.json" -y
 done
 
+# bgpd's own startup render is where the loopback "network" (advertise) statement
+# comes from; config load only pokes CONFIG_DB, so a bgpd that was already running
+# before the ASN/loopback existed never gets that statement. Restarting bgpd (then
+# bgpcfgd, to re-push the neighbor/peer-group config into the fresh bgpd) forces
+# both to re-render from the CONFIG_DB state that now includes our config.
+for n in $NODES; do
+  c="clab-$LAB-$n"
+  echo "Restarting bgpd and bgpcfgd on $n to pick up the loaded config"
+  docker exec "$c" supervisorctl restart bgpd
+  docker exec "$c" supervisorctl restart bgpcfgd
+done
+
+for n in $NODES; do
+  c="clab-$LAB-$n"
+  echo -n "Waiting for $n (bgpcfgd back up after restart)"
+  for i in $(seq 1 60); do
+    cfgd=$(docker exec "$c" supervisorctl status bgpcfgd 2>/dev/null | awk '{print $2}' || true)
+    if [ "$cfgd" = "RUNNING" ]; then echo " ready"; break; fi
+    echo -n "."; sleep 2
+    if [ "$i" = 60 ]; then echo; echo "FAIL: $n's bgpcfgd did not come back in 2 minutes"; exit 1; fi
+  done
+done
+
 echo "Lab is up. Run scripts/check.sh"
