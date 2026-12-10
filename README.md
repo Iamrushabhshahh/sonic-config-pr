@@ -1,23 +1,23 @@
 # Your Switch Config Deserves a Pull Request
 
-Open a PR against a SONiC switch config and a real two-switch BGP lab checks it before it goes anywhere near a switch.
+Validate SONiC switch configuration changes in a pull request, against a live two-switch BGP lab, before they reach production hardware.
 
-I'm a DevOps engineer, not a network engineer. I got curious whether a switch config could go through the same PR workflow as app code, so I built this to find out.
+Every proposed change is deployed into a disposable SONiC-VS lab and checked against real BGP session state, learned routes, and end-to-end reachability — the same review discipline already standard for application code.
 
 ```
  sw1 (AS 65001)  Ethernet0 10.0.0.0/31  <---->  10.0.0.1/31 Ethernet0  sw2 (AS 65002)
  Loopback0 10.255.0.1/32                                   Loopback0 10.255.0.2/32
 ```
 
-Needs an x86_64 Linux box with Docker — SONiC-VS doesn't run reliably on Apple Silicon. Easiest is a GitHub Codespace on this repo.
+Requires an x86_64 Linux host with Docker (SONiC-VS does not run reliably on Apple Silicon). A GitHub Codespace on this repo is the quickest way to get one.
 
 ```bash
-bash scripts/get-image.sh   # grab + load SONiC-VS, once
-bash scripts/up.sh          # deploy the lab, load configs/*.json
-bash scripts/check.sh       # run the checks
-bash scripts/down.sh        # tear it down
+bash scripts/get-image.sh   # download and load the SONiC-VS image, once
+bash scripts/up.sh          # deploy the lab and apply configs/*.json
+bash scripts/check.sh       # run the validation checks
+bash scripts/down.sh        # tear the lab down
 ```
 
-SONiC-VS has no ASIC. Green means the config is valid and BGP converges — it says nothing about real hardware forwarding or performance. It catches the mistakes I actually make, like a wrong peer AS, before they reach a switch.
+SONiC-VS has no ASIC. A passing run confirms the config is valid and the control plane converges — it says nothing about hardware forwarding, buffering, or performance under load. It is a fast first gate, not a replacement for staged hardware validation.
 
-Fork it, put your own configs in `configs/`, and add your own checks to `check.sh`.
+Extend it by adding your own configs under `configs/` and your own checks to `check.sh`.

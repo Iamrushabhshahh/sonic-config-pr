@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bring up the two-switch lab, wait for sonic, then load configs/<node>.json
+# Deploy the two-switch lab, wait for SONiC to be ready, then load configs/<node>.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,7 +30,7 @@ for n in $NODES; do
   docker exec "clab-$LAB-$n" config load "/config/$n.json" -y
 done
 
-# bgpd only writes the loopback "network" line at its own boot; config load alone never triggers it, so push it by hand
+# bgpd only renders the loopback "network" line at boot; config load does not trigger it, so advertise it manually.
 for n in $NODES; do
   c="clab-$LAB-$n"
   asn=$(jq -r '.DEVICE_METADATA.localhost.bgp_asn' "configs/$n.json")

@@ -30,7 +30,7 @@ jobs:
       - name: Check BGP and reachability
         run: bash scripts/check.sh
 
-      - name: Dump state on failure
+      - name: Collect diagnostics on failure
         if: failure()
         run: |
           for n in sw1 sw2; do

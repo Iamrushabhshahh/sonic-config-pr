@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bgp up both ways, routes learned, ping works -- what a config change has to pass
+# Checks a config change must pass: BGP sessions established, routes learned, reachability confirmed.
 set -uo pipefail
 
 LAB=sonic-pr
