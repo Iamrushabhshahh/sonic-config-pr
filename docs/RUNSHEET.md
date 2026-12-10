@@ -55,7 +55,9 @@ Point at the `PASS` lines.
 > "Now the interesting one. One digit: 65002 became 65020. Would you catch that in review at 6 pm on a Friday?"
 
 Then **Checks** → the failed step:
-> "The lab caught it. `BGP to 10.0.0.1 is 'Active'`: sw1 is expecting the wrong AS, so the session never forms. This is the outage that didn't happen. It never got near a switch."
+> "The lab caught it. `BGP to 10.0.0.1 is 'Idle'`: sw1 is expecting the wrong AS, so the session never forms. This is the outage that didn't happen. It never got near a switch."
+
+(Dry-run note: the actual state shown is `Idle`, not `Active` — say `Idle`, it's what's on screen.)
 
 **4. Live, if someone asks "is it real?" (4:30).** Tab 4, Codespace:
 ```bash
@@ -129,7 +131,7 @@ Tab A (sw1):
 ```bash
 watch -n1 "vtysh -c 'show ip bgp summary' | tail -4"
 ```
-Within about 9 seconds (the hold time) the session leaves `Established`. Press Ctrl-C, then:
+*(Dry-run note: stopping the process tears down its TCP socket, so sw1 sees the session drop almost immediately — don't say "within 9 seconds, the hold time," the hold timer never gets the chance to fire. Say: "the session breaks the instant the process dies.")* Press Ctrl-C, then:
 ```bash
 redis-cli -n 0 keys 'ROUTE_TABLE:10.255.0.2*'     # gone from APPL_DB
 ```
@@ -137,12 +139,15 @@ redis-cli -n 0 keys 'ROUTE_TABLE:10.255.0.2*'     # gone from APPL_DB
 ```bash
 supervisorctl start bgpd
 supervisorctl restart bgpcfgd       # re-pushes BGP config from CONFIG_DB into the fresh bgpd
+vtysh -c "configure terminal" -c "router bgp 65002" -c "network 10.255.0.2/32"
 ```
 Tab A: `vtysh -c 'show ip bgp summary'` should show Established again within about 15 seconds.
 
-> "Notice I had to restart bgpcfgd too. A fresh bgpd starts empty; bgpcfgd is what reads CONFIG_DB and configures it. **Restart order matters.** These are not independent pods, and that's the second place the comparison breaks."
+*(Dry-run note — this third line is required, and it's the same bug Demo 1's pipeline caught: a fresh `bgpd` only ever gets its loopback "network" advertisement from its own one-time startup render, never from `bgpcfgd`'s incremental updates. Skip this line and the session comes back `Established` with `PfxRcd 0`/`PfxSnt 0` — looks fixed, but `show ip route 10.255.0.2/32` says "Network not in table" and the ping still fails. If someone asks why you typed that third command, that's a good thing to say out loud — it's the same root cause as the pipeline catch in Demo 1, showing up twice in one day.)*
 
-**If it doesn't come back in 30 seconds:** turn it into the lesson ("this is exactly why restart order matters") and reset the lab in a third tab:
+> "Notice I had to restart bgpcfgd too, and re-advertise the loopback by hand. A fresh bgpd starts without it; bgpcfgd re-pushes the neighbor itself but never the loopback statement — that one only gets rendered once, at boot. **Restart order matters, and a restart doesn't always get you back to where you started.** These are not independent pods, and that's the second place the comparison breaks."
+
+**If it doesn't come back (session *or* routes/ping) within 30 seconds:** turn it into the lesson ("this is exactly why restart order — and what actually gets restored — matters") and reset the lab in a third tab:
 ```bash
 bash scripts/down.sh && bash scripts/up.sh
 ```
