@@ -125,7 +125,7 @@ uses to show where that shortcut leaks.
 | 2 | Deploy topology | `scripts/up.sh` → `containerlab deploy` | Reads `topology.clab.yml`, starts both `docker-sonic-vs` containers, wires `sw1:eth1 <-> sw2:eth1` as a direct veth pair (SONiC sees this as `Ethernet0` on each side), bind-mounts `configs/` read-only at `/config`. |
 | 3 | Wait for SONiC | `scripts/up.sh` | Polls `STATE_DB` (`redis-cli -n 6 hget "PORT_TABLE|Ethernet0" state`) until the port reports `ok`, and `supervisorctl status bgpcfgd` until `RUNNING` — SONiC-VS takes tens of seconds to finish booting its control-plane daemons. |
 | 4 | Load the proposed config | `scripts/up.sh` → `config load /config/<node>.json -y` | This is SONiC's own CLI command, the same one a real operator runs. It merges the JSON into `CONFIG_DB` (Redis DB 4). Every daemon that cares about a table it touches reacts to that write. |
-| 5 | Restart bgpd + bgpcfgd | `scripts/up.sh` | See [the bug below](#a-real-bug-this-pipeline-hit-and-how-it-was-found) — this step exists because of something this pipeline caught on its own first real run. |
+| 5 | Advertise loopbacks into BGP | `scripts/up.sh` | See [the bug below](#a-real-bug-this-pipeline-hit-and-how-it-was-found) — this step exists because of something this pipeline caught on its own first real run. |
 | 6 | Run the checks | `scripts/check.sh` | BGP session Established (both directions, up to 90s), each loopback learned via BGP (up to 15s), loopback-to-loopback ping (up to 10 tries) — see below. |
 | 7 | Report | GitHub Actions | Exit code from `check.sh` becomes the job's pass/fail. On failure, the workflow also dumps `show ip bgp summary`, `show ip interfaces`, the full FRR `show running-config`, and the relevant `CONFIG_DB` keys from both nodes, so a reviewer doesn't have to re-run the job to see why. |
 | 8 | Tear down | `scripts/down.sh` | `containerlab destroy --cleanup`, with `if: always()` so a failed run still cleans up the runner. |
@@ -216,18 +216,28 @@ comparing them against the actual rendered FRR config (`vtysh -c "show running-c
 on a live node):
 
 - The `network <loopback>/32` statement that tells BGP to advertise a switch's own
-  loopback is written only as part of `bgpd`'s **own startup render** — the full
-  Jinja2 template, applied once when `bgpd` first starts, using whatever `CONFIG_DB`
-  looks like at that instant.
-- `bgpcfgd` handles **incremental** changes after boot (a neighbor added, an ASN set)
-  by rendering small, targeted template fragments and applying them with `vtysh` — it
-  does not re-run the *full* startup template.
+  loopback is written only as part of `bgpd`'s **own startup render** — a full
+  Jinja2 template render to a static config file on disk, done once (by SONiC's
+  config engine, not by `bgpcfgd`) before `bgpd` ever starts, using whatever
+  `CONFIG_DB` looked like at that instant.
+- `bgpcfgd` is a separate, always-running daemon that handles **incremental**
+  `CONFIG_DB` changes after boot — a neighbor added, an ASN set — by rendering small,
+  targeted template fragments and applying them live with `vtysh`. It never re-runs
+  the full startup template, so it has no path that ever emits a `network` statement.
 - Because this lab boots SONiC-VS with its default (empty) config and only
   afterwards runs `config load` to apply `configs/<node>.json`, the ASN and loopback
-  did not exist yet when `bgpd` did its one-time startup render. `bgpcfgd` then
+  did not exist yet when that one-time static render happened. `bgpcfgd` then
   correctly, incrementally added the BGP session itself (hence `Established`) — but
   the loopback advertisement was never part of any incremental template, so it was
   simply never added.
+- The first fix attempt — `supervisorctl restart bgpd` (then `bgpcfgd`), the same
+  recovery `docs/RUNSHEET.md` uses live in Demo 2 after deliberately killing `bgpd` —
+  **did not work here** and is worth keeping as a lesson: `supervisorctl restart`
+  only restarts the *process*, re-reading whatever static config file already sits
+  on disk. It doesn't re-run the template engine that produced that file, so the
+  restarted `bgpd` came back with the exact same (loopback-less) config as before.
+  Confirmed by diffing `show running-config` before and after the restart — identical,
+  byte for byte.
 
 This is not a SONiC bug: in production, `config_db.json` is generated from the
 network's minigraph *before* the switch ever boots, so `bgpd` always starts with the
@@ -235,14 +245,15 @@ final config already in place. It only surfaces here because this lab deliberate
 boots with SONiC's defaults and layers a config on top afterward, to mirror "apply a
 config change to a running switch" rather than "image a switch from scratch."
 
-The fix, in `scripts/up.sh`, is the same operation `docs/RUNSHEET.md` already uses
-live in Demo 2 to recover a deliberately broken BGP session — restart `bgpd`, then
-`bgpcfgd`, so both re-render from the `CONFIG_DB` state that now includes the loaded
-config:
+The actual fix, in `scripts/up.sh`: advertise each switch's loopback into BGP
+directly over `vtysh`, reading the ASN and loopback prefix straight out of the same
+`configs/<node>.json` the lab just loaded — the same single command a human operator
+would type to patch a running switch:
 
 ```bash
-docker exec "$c" supervisorctl restart bgpd
-docker exec "$c" supervisorctl restart bgpcfgd
+asn=$(jq -r '.DEVICE_METADATA.localhost.bgp_asn' "configs/$n.json")
+lo=$(jq -r '.LOOPBACK_INTERFACE | keys[] | select(contains("|")) | split("|")[1]' "configs/$n.json")
+docker exec "$c" vtysh -c "configure terminal" -c "router bgp $asn" -c "network $lo"
 ```
 
 A second, smaller issue surfaced in the same run: `check.sh`'s route and ping checks
@@ -264,7 +275,7 @@ all, so it isn't affected by either issue above).
 | `configs/sw1.json`, `configs/sw2.json` | `CONFIG_DB` deltas: `DEVICE_METADATA` (ASN, role), `PORT` admin state, `INTERFACE` IP, `LOOPBACK_INTERFACE`, `BGP_NEIGHBOR`. This is what a PR changes. |
 | `topology.clab.yml` | The containerlab topology: two `sonic-vs` nodes, one link, `configs/` bind-mounted read-only at `/config`. |
 | `scripts/get-image.sh` | Downloads and `docker load`s the SONiC-VS image (idempotent — skips if already loaded). |
-| `scripts/up.sh` | Deploys the lab, waits for SONiC to be ready, loads each config, restarts `bgpd`/`bgpcfgd` to pick it up, waits again. |
+| `scripts/up.sh` | Deploys the lab, waits for SONiC to be ready, loads each config, advertises each loopback into BGP. |
 | `scripts/check.sh` | The actual tests: BGP session state, route presence, reachability. Exit 0 or 1. |
 | `scripts/down.sh` | Tears the lab down. Safe to run any time, including against a lab that's already gone. |
 | `.github/workflows/validate.yml` | The CI pipeline described above. |
@@ -285,7 +296,7 @@ supervisord-managed restart timers. The two supported paths are:
 
 ```bash
 bash scripts/get-image.sh   # download + load SONiC-VS (about 240 MB, once)
-bash scripts/up.sh          # deploy the lab, load configs/*.json, restart bgpd+bgpcfgd
+bash scripts/up.sh          # deploy the lab, load configs/*.json, advertise loopbacks
 bash scripts/check.sh       # run the checks
 bash scripts/down.sh        # tear it down
 ```
