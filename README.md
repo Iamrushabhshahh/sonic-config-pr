@@ -70,42 +70,23 @@ loads, so the config under test is byte-for-byte what would ship to hardware.
 
 ## End-to-end architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│  Engineer                                                                        │
-│  edits configs/sw1.json or configs/sw2.json, opens a PR                          │
-└───────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │ pull_request
-                                         ▼
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│  GitHub Actions  (.github/workflows/validate.yml, ubuntu-latest runner)          │
-│                                                                                   │
-│   1. actions/checkout                                                           │
-│   2. install containerlab                                                       │
-│   3. restore/populate cached docker-sonic-vs.gz  (actions/cache)                 │
-│   4. scripts/get-image.sh   → docker load docker-sonic-vs:latest                │
-│   5. scripts/up.sh          → containerlab deploy, wait, config load, re-render │
-│   6. scripts/check.sh       → BGP / route / ping assertions, exit 0 or 1         │
-│   7. (on failure) dump `show ip bgp summary` from both nodes                    │
-│   8. scripts/down.sh        → containerlab destroy, always runs                 │
-└───────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │ containerlab deploy -t topology.clab.yml
-                                         ▼
-┌────────────────────────────────┐              ┌────────────────────────────────┐
-│  clab-sonic-pr-sw1              │              │  clab-sonic-pr-sw2              │
-│  (docker-sonic-vs container)     │◄────eth1────►│  (docker-sonic-vs container)     │
-│                                  │  = Ethernet0  │                                  │
-│  supervisord runs, in one PID    │              │  supervisord runs, in one PID    │
-│  namespace:                      │              │  namespace:                      │
-│   - redis-server (CONFIG_DB,     │              │   - redis-server                 │
-│     APPL_DB, STATE_DB, …)        │              │   - zebra, bgpd  (FRR)           │
-│   - zebra, bgpd  (FRR)           │              │   - bgpcfgd                      │
-│   - bgpcfgd                      │              │   - orchagent, fpmsyncd, syncd   │
-│   - orchagent, fpmsyncd, syncd   │              │                                  │
-│                                  │              │                                  │
-│  configs/ bind-mounted at        │              │  configs/ bind-mounted at        │
-│  /config (read-only)             │              │  /config (read-only)             │
-└──────────────────────────────────┘              └──────────────────────────────────┘
+```mermaid
+flowchart TB
+    ENG["<b>Engineer</b><br/>edits configs/sw1.json or configs/sw2.json, opens a PR"]
+
+    CI["<b>GitHub Actions</b><br/><i>.github/workflows/validate.yml · ubuntu-latest runner</i><br/>1 · actions/checkout<br/>2 · install containerlab<br/>3 · restore/populate cached docker-sonic-vs.gz (actions/cache)<br/>4 · scripts/get-image.sh → docker load docker-sonic-vs:latest<br/>5 · scripts/up.sh → deploy, wait, config load, advertise loopbacks<br/>6 · scripts/check.sh → BGP / route / ping assertions, exit 0 or 1<br/>7 · on failure → dump show ip bgp summary from both nodes<br/>8 · scripts/down.sh → containerlab destroy, always runs"]
+
+    SW1["<b>clab-sonic-pr-sw1</b><br/><i>docker-sonic-vs container</i><br/>supervisord, one PID namespace:<br/>• redis-server — CONFIG_DB, APPL_DB, STATE_DB …<br/>• zebra, bgpd (FRR)<br/>• bgpcfgd<br/>• orchagent, fpmsyncd, syncd<br/><br/>configs/ bind-mounted read-only at /config"]
+
+    SW2["<b>clab-sonic-pr-sw2</b><br/><i>docker-sonic-vs container</i><br/>supervisord, one PID namespace:<br/>• redis-server<br/>• zebra, bgpd (FRR)<br/>• bgpcfgd<br/>• orchagent, fpmsyncd, syncd<br/><br/>configs/ bind-mounted read-only at /config"]
+
+    ENG -->|pull_request| CI
+    CI -->|"containerlab deploy -t topology.clab.yml"| SW1
+    CI -->|"containerlab deploy -t topology.clab.yml"| SW2
+    SW1 <-->|"eth1 ↔ eth1 = Ethernet0 on each side"| SW2
+
+    classDef box fill:#1b2430,stroke:#5b7a9d,stroke-width:1px,color:#e8edf2,text-align:left;
+    class ENG,CI,SW1,SW2 box;
 ```
 
 Two things make this cheap enough to run on every PR: **each SONiC-VS node is one
@@ -151,42 +132,27 @@ A real understanding of *why* the checks above work requires knowing what `confi
 load` actually sets in motion. This is the same chain `docs/RUNSHEET.md` walks through
 live in Demo 2; here it is as reference:
 
-```
-config load sw1.json -y
-        │
-        ▼
-  CONFIG_DB (Redis DB 4)   ← DEVICE_METADATA, PORT, INTERFACE, LOOPBACK_INTERFACE, BGP_NEIGHBOR written
-        │
-        ├──────────────► bgpcfgd  (Python daemon, watches CONFIG_DB tables it cares about)
-        │                     │
-        │                     ▼
-        │                 renders Jinja2 templates (bgpd/templates/general/instance.conf.j2,
-        │                 peer-group.conf.j2, …) into incremental `vtysh` commands:
-        │                   neighbor 10.0.0.1 remote-as 65002
-        │                   neighbor 10.0.0.1 peer-group PEER_V4
-        │                   address-family ipv4 unicast / neighbor ... activate
-        │                     │
-        │                     ▼
-        │                   bgpd (FRR)  ← BGP session to the peer forms
-        │
-        └──────────────► orchagent, via SWSS tables   ← PORT/INTERFACE admin state pushed to the (software) ASIC
-                              │
-                              ▼
-                          syncd  ← programs the software datapath so forwarding actually happens
+```mermaid
+flowchart TB
+    CL["config load sw1.json -y"] --> CFG["<b>CONFIG_DB</b> — Redis DB 4<br/>DEVICE_METADATA, PORT, INTERFACE,<br/>LOOPBACK_INTERFACE, BGP_NEIGHBOR written"]
 
-  BGP learns a route (e.g. 10.255.0.2/32)
-        │
-        ▼
-  fpmsyncd  ← FRR's Forwarding Plane Manager client, picks up the new kernel route
-        │
-        ▼
-  APPL_DB (Redis DB 0): ROUTE_TABLE:10.255.0.2/32
-        │
-        ▼
-  orchagent  ← turns the APPL_DB entry into an ASIC_DB object
-        │
-        ▼
-  ASIC_DB (Redis DB 1)  →  syncd  →  the software datapath forwards to it
+    CFG --> BC["<b>bgpcfgd</b><br/>Python daemon, watches the CONFIG_DB<br/>tables it cares about"]
+    CFG --> OA1["<b>orchagent</b>, via SWSS tables<br/>PORT/INTERFACE admin state pushed<br/>to the (software) ASIC"]
+
+    BC --> TPL["renders Jinja2 templates<br/>instance.conf.j2, peer-group.conf.j2, …<br/>into incremental vtysh commands:<br/>neighbor 10.0.0.1 remote-as 65002<br/>neighbor 10.0.0.1 peer-group PEER_V4<br/>address-family ipv4 unicast / neighbor … activate"]
+    TPL --> BGPD["<b>bgpd</b> — FRR<br/>BGP session to the peer forms"]
+
+    OA1 --> SYNCD1["<b>syncd</b><br/>programs the software datapath<br/>so forwarding actually happens"]
+
+    BGPD --> LEARN["BGP learns a route<br/>e.g. 10.255.0.2/32"]
+    LEARN --> FPM["<b>fpmsyncd</b><br/>FRR's Forwarding Plane Manager client,<br/>picks up the new kernel route"]
+    FPM --> APPL["<b>APPL_DB</b> — Redis DB 0<br/>ROUTE_TABLE:10.255.0.2/32"]
+    APPL --> OA2["<b>orchagent</b><br/>turns the APPL_DB entry<br/>into an ASIC_DB object"]
+    OA2 --> ASIC["<b>ASIC_DB</b> — Redis DB 1"]
+    ASIC --> SYNCD2["<b>syncd</b><br/>the software datapath<br/>forwards to it"]
+
+    classDef box fill:#1b2430,stroke:#5b7a9d,stroke-width:1px,color:#e8edf2,text-align:left;
+    class CL,CFG,BC,OA1,TPL,BGPD,SYNCD1,LEARN,FPM,APPL,OA2,ASIC,SYNCD2 box;
 ```
 
 Every arrow in that chain is something you can read directly with `redis-cli`,
