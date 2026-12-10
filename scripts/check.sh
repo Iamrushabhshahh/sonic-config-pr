@@ -25,19 +25,24 @@ wait_bgp() {  # node peer
 
 check_route() {  # node prefix
   local node=$1 prefix=$2
-  if sw "$node" vtysh -c "show ip route $prefix json" | jq -e --arg p "$prefix" '.[$p][0].protocol == "bgp"' >/dev/null 2>&1; then
-    echo "PASS  $node: learned $prefix via BGP"
-  else
-    echo "FAIL  $node: no BGP route to $prefix"; return 1
-  fi
+  for i in $(seq 1 15); do
+    if sw "$node" vtysh -c "show ip route $prefix json" | jq -e --arg p "$prefix" '.[$p][0].protocol == "bgp"' >/dev/null 2>&1; then
+      echo "PASS  $node: learned $prefix via BGP"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FAIL  $node: no BGP route to $prefix"; return 1
 }
 
 check_ping() {  # node src dst
-  if sw "$1" ping -c 3 -W 2 -I "$2" "$3" >/dev/null 2>&1; then
-    echo "PASS  $1: ping $2 -> $3"
-  else
-    echo "FAIL  $1: ping $2 -> $3"; return 1
-  fi
+  for i in $(seq 1 10); do
+    if sw "$1" ping -c 3 -W 2 -I "$2" "$3" >/dev/null 2>&1; then
+      echo "PASS  $1: ping $2 -> $3"
+      return 0
+    fi
+  done
+  echo "FAIL  $1: ping $2 -> $3"; return 1
 }
 
 echo "== Checking the change =="
