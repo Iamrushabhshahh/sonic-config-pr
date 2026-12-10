@@ -24,13 +24,13 @@ jobs:
       - name: Load SONiC-VS image
         run: bash scripts/get-image.sh
 
-      - name: Spin up the lab with the proposed config
+      - name: Deploy the lab
         run: CLAB="sudo containerlab" bash scripts/up.sh
 
       - name: Check BGP and reachability
         run: bash scripts/check.sh
 
-      - name: Show what the switches saw
+      - name: Dump state on failure
         if: failure()
         run: |
           for n in sw1 sw2; do

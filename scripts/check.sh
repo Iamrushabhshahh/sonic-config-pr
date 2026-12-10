@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# The tests a config change must pass before it may reach a real switch.
-#   1. BGP session sw1 <-> sw2 is Established (both sides)
-#   2. Each switch learned the other's loopback via BGP
-#   3. Loopback-to-loopback ping works (control plane AND forwarding)
+# bgp up both ways, routes learned, ping works -- what a config change has to pass
 set -uo pipefail
 
 LAB=sonic-pr
