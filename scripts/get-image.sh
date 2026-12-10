@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# grab the SONiC-VS image and load it into docker, skip if it's already there
+# Download the SONiC-VS image and load it into Docker; skip if already loaded.
 set -euo pipefail
 
 SONIC_BRANCH="${SONIC_BRANCH:-master}"   # e.g. master or 202511
