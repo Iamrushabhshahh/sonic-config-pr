@@ -37,6 +37,12 @@ jobs:
             echo "===== $n ====="
             docker exec clab-sonic-pr-$n vtysh -c "show ip bgp summary" || true
             docker exec clab-sonic-pr-$n show ip interfaces || true
+            echo "----- $n: running-config -----"
+            docker exec clab-sonic-pr-$n vtysh -c "show running-config" || true
+            echo "----- $n: CONFIG_DB BGP_NEIGHBOR -----"
+            docker exec clab-sonic-pr-$n redis-cli -n 4 keys 'BGP_NEIGHBOR*' || true
+            echo "----- $n: CONFIG_DB LOOPBACK_INTERFACE -----"
+            docker exec clab-sonic-pr-$n redis-cli -n 4 keys 'LOOPBACK_INTERFACE*' || true
           done
 
       - name: Tear down
