@@ -24,8 +24,8 @@
             "name": "sw1",
             "local_addr": "10.0.0.1",
             "admin_status": "up",
-            "keepalive": "3",
-            "holdtime": "9"
+            "keepalive": "10",
+            "holdtime": "30"
         }
     }
 }
