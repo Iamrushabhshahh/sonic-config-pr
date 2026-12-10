@@ -1,0 +1,31 @@
+{
+    "DEVICE_METADATA": {
+        "localhost": {
+            "bgp_asn": "65001",
+            "type": "LeafRouter"
+        }
+    },
+    "PORT": {
+        "Ethernet0": {
+            "admin_status": "up"
+        }
+    },
+    "INTERFACE": {
+        "Ethernet0": {},
+        "Ethernet0|10.0.0.0/31": {}
+    },
+    "LOOPBACK_INTERFACE": {
+        "Loopback0": {},
+        "Loopback0|10.255.0.1/32": {}
+    },
+    "BGP_NEIGHBOR": {
+        "10.0.0.1": {
+            "asn": "65002",
+            "name": "sw2",
+            "local_addr": "10.0.0.0",
+            "admin_status": "up",
+            "keepalive": "3",
+            "holdtime": "9"
+        }
+    }
+}

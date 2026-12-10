@@ -1,0 +1,44 @@
+name: Validate switch config
+
+on:
+  pull_request:
+    paths: ["configs/**", "topology.clab.yml", "scripts/**", ".github/workflows/**"]
+  workflow_dispatch:
+
+jobs:
+  sonic-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install containerlab
+        run: bash -c "$(curl -sL https://get.containerlab.dev)"
+
+      - name: Cache SONiC-VS image
+        uses: actions/cache@v4
+        with:
+          path: /tmp/docker-sonic-vs.gz
+          key: sonic-vs-master-v1
+
+      - name: Load SONiC-VS image
+        run: bash scripts/get-image.sh
+
+      - name: Spin up the lab with the proposed config
+        run: CLAB="sudo containerlab" bash scripts/up.sh
+
+      - name: Check BGP and reachability
+        run: bash scripts/check.sh
+
+      - name: Show what the switches saw
+        if: failure()
+        run: |
+          for n in sw1 sw2; do
+            echo "===== $n ====="
+            docker exec clab-sonic-pr-$n vtysh -c "show ip bgp summary" || true
+            docker exec clab-sonic-pr-$n show ip interfaces || true
+          done
+
+      - name: Tear down
+        if: always()
+        run: CLAB="sudo containerlab" bash scripts/down.sh

@@ -1,0 +1,19 @@
+# Two SONiC-VS switches, back to back on Ethernet0.
+#
+#   sw1 (AS 65001)  Ethernet0 10.0.0.0/31  <---->  10.0.0.1/31 Ethernet0  sw2 (AS 65002)
+#   Loopback0 10.255.0.1/32                                    Loopback0 10.255.0.2/32
+#
+# configs/ is mounted read-only into each node at /config.
+name: sonic-pr
+
+topology:
+  defaults:
+    kind: sonic-vs
+    image: docker-sonic-vs:latest
+    binds:
+      - configs:/config:ro
+  nodes:
+    sw1: {}
+    sw2: {}
+  links:
+    - endpoints: ["sw1:eth1", "sw2:eth1"]
